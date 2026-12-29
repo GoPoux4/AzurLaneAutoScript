@@ -2433,6 +2433,12 @@
       "name": "OpsiGeneral.UseLogger.name",
       "help": "OpsiGeneral.UseLogger.help"
     },
+    "ActionPointBoxOrder": {
+      "name": "行動力回復箱の使用順",
+      "help": "自動では現在の行動力に応じて回復箱を選びます。小さい順では所持している回復箱を回復量の少ない順に使います。",
+      "auto": "自動",
+      "small_first": "小さい順（20 → 50 → 100）"
+    },
     "BuyActionPointLimit": {
       "name": "Buy AP X time(s)",
       "help": "Maximum number of buying AP.",

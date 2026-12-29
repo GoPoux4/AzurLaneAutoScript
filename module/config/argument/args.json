@@ -8482,6 +8482,14 @@
         "type": "checkbox",
         "value": true
       },
+      "ActionPointBoxOrder": {
+        "type": "select",
+        "value": "auto",
+        "option": [
+          "auto",
+          "small_first"
+        ]
+      },
       "BuyActionPointLimit": {
         "type": "select",
         "value": 0,

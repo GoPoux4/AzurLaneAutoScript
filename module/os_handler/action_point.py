@@ -404,7 +404,9 @@ class ActionPointHandler(UI, MapEventHandler):
             box = []
             for index in [1, 2, 3]:
                 if self._action_point_box[index] > 0:
-                    if self._action_point_current + ACTION_POINT_BOX[index] >= 200:
+                    if self.config.OpsiGeneral_ActionPointBoxOrder == 'small_first':
+                        box.append(index)
+                    elif self._action_point_current + ACTION_POINT_BOX[index] >= 200:
                         box.append(index)
                     else:
                         box.insert(0, index)

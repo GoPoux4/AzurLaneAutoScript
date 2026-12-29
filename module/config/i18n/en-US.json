@@ -2433,6 +2433,12 @@
       "name": "Use Logger(s)",
       "help": "Use all coordinate loggers when entering the storage"
     },
+    "ActionPointBoxOrder": {
+      "name": "AP box order",
+      "help": "Auto chooses a box based on current AP. Smallest first uses available boxes in order of size when refilling AP.",
+      "auto": "Auto",
+      "small_first": "Smallest first (20 → 50 → 100)"
+    },
     "BuyActionPointLimit": {
       "name": "Buy AP X time(s)",
       "help": "Maximum number of buying AP.",

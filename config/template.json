@@ -1663,6 +1663,7 @@
   "OpsiGeneral": {
     "OpsiGeneral": {
       "UseLogger": true,
+      "ActionPointBoxOrder": "auto",
       "BuyActionPointLimit": 0,
       "OilLimit": 1000,
       "RepairThreshold": 0.4,
