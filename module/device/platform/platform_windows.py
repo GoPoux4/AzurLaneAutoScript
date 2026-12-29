@@ -7,6 +7,7 @@ from deploy.Windows.utils import DataProcessInfo
 from module.base.decorator import run_once
 from module.base.timer import Timer
 from module.device.connection import AdbDeviceWithStatus
+from module.device.method.utils import get_serial_pair
 from module.device.platform.platform_base import PlatformBase
 from module.device.platform.emulator_windows import Emulator, EmulatorInstance, EmulatorManager
 from module.logger import logger
@@ -70,6 +71,42 @@ class PlatformWindows(PlatformBase, EmulatorManager):
         if instance == Emulator.BlueStacks5:
             return bool(self._bluestacks_processes(instance))
         return None
+
+    def _ensure_bluestacks_memory_limit(self):
+        """A failed limit check must not turn a successful connection into a restart."""
+        try:
+            serial = getattr(self, 'serial', '')
+            if not serial or self.is_over_http or self.config.EmulatorInfo_Emulator != Emulator.BlueStacks5:
+                return
+
+            from module.device.platform import process_governor
+            if not process_governor.ENABLED:
+                return
+
+            # Check the current port without letting emulator auto-detection rewrite the config.
+            info = self.emulator_info
+            serial = get_serial_pair(serial)[0] or serial
+            instance = next((item for item in Emulator(info.path).iter_instances()
+                             if item.name == info.name and item.serial == serial), None)
+            if instance != Emulator.BlueStacks5:
+                logger.warning(f'Process Governor skipped: cannot confirm BlueStacks {info.name} on {serial}')
+                return
+
+            targets = self._bluestacks_processes(instance)
+            if len(targets) != 1:
+                logger.warning(f'Process Governor skipped: found {len(targets)} players for {instance.name}')
+                return
+            process_governor.ensure_memory_limit(targets[0])
+        except MemoryError:
+            raise
+        except Exception as exc:
+            logger.warning(f'Process Governor could not verify BlueStacks memory limit: {exc}')
+
+    def adb_reconnect(self):
+        result = super().adb_reconnect()
+        if result is not False:
+            self._ensure_bluestacks_memory_limit()
+        return result
 
     @classmethod
     def execute(cls, command):
@@ -359,7 +396,7 @@ class PlatformWindows(PlatformBase, EmulatorManager):
             # Start
             if self._emulator_function_wrapper(self._emulator_start):
                 if self.emulator_start_watch():
-                    # Success
+                    self._ensure_bluestacks_memory_limit()
                     return True
                 else:
                     # Start command was sent but emulator didn't come online, stop and start again

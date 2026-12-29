@@ -91,8 +91,10 @@ class Device(Screenshot, Control, AppControl, Input):
                     raise RequestHumanTakeover
 
         # Auto-fill emulator info
-        if IS_WINDOWS and self.config.EmulatorInfo_Emulator == 'auto':
-            _ = self.emulator_instance
+        if IS_WINDOWS:
+            if self.config.EmulatorInfo_Emulator == 'auto':
+                _ = self.emulator_instance
+            self._ensure_bluestacks_memory_limit()
 
         self.screenshot_interval_set()
         self.method_check()
