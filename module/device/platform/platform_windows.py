@@ -1,4 +1,5 @@
 import ctypes
+import os
 import re
 import subprocess
 
@@ -41,6 +42,35 @@ def flash_window(hwnd, flash=True):
 
 
 class PlatformWindows(PlatformBase, EmulatorManager):
+    @staticmethod
+    def _bluestacks_processes(instance):
+        """Match the configured installation and exact instance, without shell quoting."""
+        import psutil
+
+        expected = os.path.normcase(os.path.abspath(instance.emulator.path))
+        targets = []
+        for process in psutil.process_iter(['name']):
+            if (process.info.get('name') or '').lower() != 'hd-player.exe':
+                continue
+            try:
+                if os.path.normcase(os.path.abspath(process.exe())) != expected:
+                    continue
+                args = process.cmdline()
+                if '--instance' not in args:
+                    continue
+                index = args.index('--instance') + 1
+                if index < len(args) and args[index] == instance.name:
+                    targets.append(process)
+            except psutil.NoSuchProcess:
+                continue
+        return targets
+
+    def emulator_is_running(self):
+        instance = self.emulator_instance
+        if instance == Emulator.BlueStacks5:
+            return bool(self._bluestacks_processes(instance))
+        return None
+
     @classmethod
     def execute(cls, command):
         """
@@ -169,14 +199,19 @@ class PlatformWindows(PlatformBase, EmulatorManager):
             # Nox.exe -clone:Nox_1 -quit
             self.execute(f'"{exe}" -clone:{instance.name} -quit')
         elif instance == Emulator.BlueStacks5:
-            # BlueStack has 2 processes
-            # C:\Program Files\BlueStacks_nxt_cn\HD-Player.exe --instance Pie64
-            # C:\Program Files\BlueStacks_nxt_cn\BstkSVC.exe -Embedding
-            self.kill_process_by_regex(
-                rf'('
-                rf'HD-Player.exe.*"--instance" "{instance.name}"'
-                rf')'
-            )
+            targets = self._bluestacks_processes(instance)
+            import psutil
+
+            for process in targets:
+                try:
+                    logger.info(f'Kill BlueStacks instance {instance.name}: PID {process.pid}')
+                    process.kill()
+                except psutil.NoSuchProcess:
+                    pass
+            # kill() is asynchronous; the old player must release its instance lock.
+            _, remaining = psutil.wait_procs(targets, timeout=10)
+            if remaining:
+                raise RuntimeError(f'BlueStacks instance {instance.name} did not exit')
         elif instance == Emulator.BlueStacks4:
             # E:\Program Files (x86)\BluestacksCN\bsconsole.exe quit --name Android
             self.execute(f'"{Emulator.single_to_console(exe)}" quit --name {instance.name}')
@@ -315,9 +350,9 @@ class PlatformWindows(PlatformBase, EmulatorManager):
         logger.info('Emulator start completed')
         return True
 
-    def emulator_start(self):
+    def emulator_start(self, max_attempts=3):
         logger.hr('Emulator start', level=1)
-        for _ in range(3):
+        for _ in range(max_attempts):
             # Stop
             if not self._emulator_function_wrapper(self._emulator_stop):
                 return False
@@ -336,7 +371,7 @@ class PlatformWindows(PlatformBase, EmulatorManager):
                 else:
                     return False
 
-        logger.error('Failed to start emulator 3 times, stopped')
+        logger.error(f'Failed to start emulator {max_attempts} times, stopped')
         return False
 
     def emulator_stop(self):

@@ -8,6 +8,7 @@ import inflection
 from cached_property import cached_property
 
 from module.base.decorator import del_cached_property
+from module.base.recovery import RECOVERY_ATTEMPTS, RECOVERY_INTERVAL, wait_for_recovery
 from module.config.config import AzurLaneConfig, TaskEnd
 from module.config.deep import deep_get, deep_set
 from module.exception import *
@@ -26,6 +27,8 @@ class AzurLaneAutoScript:
         # Failure count of tasks
         # Key: str, task name, value: int, failure count
         self.failure_record = {}
+        # Keep the recovery budget across login/restart tasks until useful work succeeds.
+        self._emulator_recovery_used = False
 
     @cached_property
     def config(self):
@@ -35,6 +38,8 @@ class AzurLaneAutoScript:
         except RequestHumanTakeover:
             logger.critical('Request human takeover')
             exit(1)
+        except MemoryError:
+            raise
         except Exception as e:
             logger.exception(e)
             exit(1)
@@ -48,6 +53,8 @@ class AzurLaneAutoScript:
         except RequestHumanTakeover:
             logger.critical('Request human takeover')
             exit(1)
+        except MemoryError:
+            raise
         except Exception as e:
             logger.exception(e)
             exit(1)
@@ -58,6 +65,8 @@ class AzurLaneAutoScript:
             from module.server_checker import ServerChecker
             checker = ServerChecker(server=self.config.Emulator_ServerName)
             return checker
+        except MemoryError:
+            raise
         except Exception as e:
             logger.exception(e)
             exit(1)
@@ -67,8 +76,10 @@ class AzurLaneAutoScript:
             if not skip_first_screenshot:
                 self.device.screenshot()
             self.__getattribute__(command)()
+            self._reset_emulator_recovery(command)
             return True
         except TaskEnd:
+            self._reset_emulator_recovery(command)
             return True
         except GameNotRunningError as e:
             logger.warning(e)
@@ -96,6 +107,8 @@ class AzurLaneAutoScript:
             if self.checker.is_available():
                 logger.critical('Game page unknown')
                 self.save_error_log()
+                if self._recover_emulator():
+                    return self.run(command, skip_first_screenshot=skip_first_screenshot)
                 handle_notify(
                     self.config.Error_OnePushConfig,
                     title=f"Alas <{self.config_name}> crashed",
@@ -115,6 +128,8 @@ class AzurLaneAutoScript:
             )
             exit(1)
         except RequestHumanTakeover:
+            if self._recover_emulator():
+                return self.run(command, skip_first_screenshot=skip_first_screenshot)
             logger.critical('Request human takeover')
             handle_notify(
                 self.config.Error_OnePushConfig,
@@ -122,15 +137,87 @@ class AzurLaneAutoScript:
                 content=f"<{self.config_name}> RequestHumanTakeover",
             )
             exit(1)
+        except MemoryError:
+            # Let the GUI supervisor recover outside this memory-starved process.
+            raise
         except Exception as e:
             logger.exception(e)
             self.save_error_log()
+            if self._recover_emulator():
+                return self.run(command, skip_first_screenshot=skip_first_screenshot)
             handle_notify(
                 self.config.Error_OnePushConfig,
                 title=f"Alas <{self.config_name}> crashed",
                 content=f"<{self.config_name}> Exception occured",
             )
             exit(1)
+
+    def _reset_emulator_recovery(self, command):
+        if command not in ('restart', 'start', 'goto_main'):
+            self._emulator_recovery_used = False
+
+    def _recover_emulator(self):
+        """Retry recovery, relaunching when startup failed or the player exited."""
+        if not self.config.Error_HandleError or self._emulator_recovery_used:
+            return False
+        if self.stop_event is not None and self.stop_event.is_set():
+            return False
+        # Do not initialize a new device while handling a device initialization error.
+        device = self.__dict__.get('device')
+        if device is None:
+            return False
+
+        self._emulator_recovery_used = True
+        try:
+            instance = device.emulator_instance
+            if instance is None:
+                logger.warning('No local emulator found for error recovery')
+                return False
+        except MemoryError:
+            raise
+        except Exception as e:
+            logger.exception(e)
+            return False
+
+        restart_required = True
+        for attempt in range(RECOVERY_ATTEMPTS):
+            if attempt:
+                logger.warning(f'Waiting {RECOVERY_INTERVAL}s before retrying emulator connection')
+                if not wait_for_recovery(self.stop_event):
+                    return False
+            if self.stop_event is not None and self.stop_event.is_set():
+                return False
+            try:
+                logger.warning(f'Emulator recovery attempt {attempt + 1}/{RECOVERY_ATTEMPTS}')
+                device.release_resource()
+                # detect_device may have selected emulator-5554; use the stable endpoint
+                # after restarting the emulator or the shared ADB server.
+                device.serial = instance.serial
+                del_cached_property(device, 'adb')
+                if restart_required or device.emulator_is_running() is False:
+                    # Preserve this flag on timeout/exception so the next round
+                    # retries startup rather than connecting to an absent player.
+                    restart_required = True
+                    if not device.emulator_start(max_attempts=1):
+                        continue
+                    restart_required = False
+                else:
+                    # Keep a successfully started player while retrying ADB/login.
+                    device.adb_start_server()
+                if self.stop_event is not None and self.stop_event.is_set():
+                    return False
+                device.adb_reconnect()
+                device.stuck_record_clear()
+                device.click_record_clear()
+                self.start()
+                logger.info('Emulator recovery completed; retrying the interrupted task')
+                return True
+            except MemoryError:
+                raise
+            except Exception as e:
+                logger.exception(e)
+        logger.error(f'Emulator recovery failed after {RECOVERY_ATTEMPTS} attempts; requesting human takeover')
+        return False
 
     def save_error_log(self):
         """

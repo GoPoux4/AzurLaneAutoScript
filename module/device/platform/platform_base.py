@@ -54,13 +54,17 @@ class PlatformBase(Connection, EmulatorManagerBase):
     - emulator_stop()
     """
 
-    def emulator_start(self):
+    def emulator_start(self, max_attempts=3):
         """
         Start a emulator, until startup completed.
         - Retry is required.
         - Using bored sleep to wait startup is forbidden.
         """
         logger.info(f'Current platform {sys.platform} does not support emulator_start, skip')
+
+    def emulator_is_running(self):
+        """Return process state, or None when this platform cannot determine it."""
+        return None
 
     def emulator_stop(self):
         """
