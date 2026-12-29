@@ -1,0 +1,115 @@
+name: Sync upstream to custom
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Test without updating custom
+        type: boolean
+        required: true
+        default: true
+  push:
+    branches: [master]
+    paths:
+      - .github/workflows/sync-upstream.yml
+      - .github/sync/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-upstream-to-custom
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository == 'GoPoux4/AzurLaneAutoScript' && github.ref == 'refs/heads/master'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    outputs:
+      base: ${{ steps.merge.outputs.base }}
+      upstream: ${{ steps.merge.outputs.upstream }}
+      tree: ${{ steps.merge.outputs.tree }}
+    env:
+      PYTHONUTF8: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/sync
+          persist-credentials: false
+
+      - name: Prepare candidate without changing any branch
+        id: merge
+        run: bash .github/sync/prepare.sh
+
+      - name: Set up Alas Python
+        if: steps.merge.outputs.tree != ''
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.7.9'
+          architecture: x64
+
+      - name: Test the merged Windows build
+        if: steps.merge.outputs.tree != ''
+        working-directory: candidate
+        env:
+          CANDIDATE: ${{ steps.merge.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          git checkout -q --detach "$CANDIDATE"
+          python -m pip install -q pip==24.0 setuptools==67.8.0 wheel==0.42.0
+          # Keep the project's pins for the dependencies exercised by these tests.
+          # pip disallows extras in constraints, including uvicorn[standard].
+          sed 's/^uvicorn\[standard\]/uvicorn/' requirements.txt > ../constraints.txt
+          python -m pip install -q -c ../constraints.txt \
+            adbutils aiofiles imageio inflection lz4 opencv-python psutil pydantic \
+            pywebio pywin32 pyyaml rich scipy starlette uiautomator2 uiautomator2cache \
+            uvicorn watchgod websockets
+          python ../.github/sync/check_custom.py
+
+  publish:
+    needs: test
+    if: needs.test.outputs.tree != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/sync
+          persist-credentials: false
+
+      # Rebuild on a fresh runner. Never execute candidate code with write access.
+      - name: Rebuild from current branch tips
+        id: merge
+        run: bash .github/sync/prepare.sh
+
+      - name: Verify the tested revisions and push
+        shell: bash
+        working-directory: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MATCH: ${{ steps.merge.outputs.base == needs.test.outputs.base && steps.merge.outputs.upstream == needs.test.outputs.upstream && steps.merge.outputs.tree == needs.test.outputs.tree }}
+          PUBLISH: ${{ steps.merge.outputs.changed == 'true' && (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+          CANDIDATE: ${{ steps.merge.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          if [[ "$MATCH" != true ]]; then
+            echo "::error::A branch or the merge result changed during testing. Retry with the latest revisions."
+            exit 1
+          fi
+          gh auth setup-git --hostname github.com
+          if [[ "$PUBLISH" == true ]]; then
+            git push origin "$CANDIDATE:refs/heads/custom"
+            printf 'Published `%s` to custom.\n' "$CANDIDATE" >> "$GITHUB_STEP_SUMMARY"
+          else
+            git push --dry-run origin "$CANDIDATE:refs/heads/custom"
+            echo "Dry run passed. No branch was changed." >> "$GITHUB_STEP_SUMMARY"
+          fi
