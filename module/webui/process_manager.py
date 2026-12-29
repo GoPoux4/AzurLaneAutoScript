@@ -1,8 +1,9 @@
 import argparse
+import json
 import os
 import queue
 import threading
-from multiprocessing import Process
+from multiprocessing import Process, Value
 from typing import Dict, List, Union
 
 import inflection
@@ -16,6 +17,7 @@ from module.webui.fake_pil_module import *
 import_fake_pil_module()
 
 from module.logger import logger, set_file_logger, set_func_logger
+from module.base.recovery import RECOVERY_ATTEMPTS, RECOVERY_INTERVAL, wait_for_recovery
 from module.submodule.submodule import load_mod
 from module.submodule.utils import get_available_func, get_available_mod, get_available_mod_func, get_config_mod, \
     get_func_mod, list_mod_instance
@@ -32,59 +34,67 @@ class ProcessManager:
         self.renderables_max_length = 400
         self.renderables_reduce_length = 80
         self._process: Process = None
-        self._process_locks: Dict[str, threading.Lock] = {}
         self.thd_log_queue_handler: threading.Thread = None
+        self._lifecycle_lock = threading.RLock()
+        self._stop_requested = threading.Event()
+        self._exit_intent = None
+        self._worker_func = None
+        self._worker_event = None
+        self._restart_attempts = 0
+        self._recovering = False
 
     def start(self, func, ev: threading.Event = None) -> None:
-        if not self.alive:
+        with self._lifecycle_lock:
+            if self.alive:
+                return
             if func is None:
                 func = get_config_mod(self.config_name)
-            self._process = Process(
-                target=ProcessManager.run_process,
-                args=(
-                    self.config_name,
-                    func,
-                    self._renderable_queue,
-                    ev,
-                ),
-            )
-            self._process.start()
+            self._stop_requested.set()
+            self._stop_requested = threading.Event()
+            self._worker_func = func
+            self._worker_event = ev
+            self._restart_attempts = 0
+            self._spawn_process()
             self.start_log_queue_handler()
 
+    def _spawn_process(self, recovered=False):
+        # A raw shared value cannot retain a lock if the worker is killed by the OS.
+        # 0: unexpected exit, 1: deliberate stop/error, 2: normal completion.
+        self._exit_intent = Value('i', 0, lock=False)
+        self._process = Process(
+            target=ProcessManager.run_process,
+            args=(self.config_name, self._worker_func, self._renderable_queue,
+                  self._worker_event, self._exit_intent, recovered),
+        )
+        self._process.start()
+
     def start_log_queue_handler(self):
-        if (
-            self.thd_log_queue_handler is not None
-            and self.thd_log_queue_handler.is_alive()
-        ):
-            return
         self.thd_log_queue_handler = threading.Thread(
-            target=self._thread_log_queue_handler
+            target=self._thread_log_queue_handler,
+            args=(self._stop_requested,),
+            daemon=True,
         )
         self.thd_log_queue_handler.start()
 
     def stop(self) -> None:
-        try:
-            lock = self._process_locks[self.config_name]
-        except KeyError:
-            lock = threading.Lock()
-            self._process_locks[self.config_name] = lock
-
-        with lock:
-            if self.alive:
+        # Signal before taking the lock so an in-progress recovery can be cancelled.
+        self._stop_requested.set()
+        with self._lifecycle_lock:
+            if self._process is not None and self._process.is_alive():
                 self._process.kill()
-                self.renderables.append(
-                    f"[{self.config_name}] exited. Reason: Manual stop\n"
-                )
-            if self.thd_log_queue_handler is not None:
-                self.thd_log_queue_handler.join(timeout=1)
-                if self.thd_log_queue_handler.is_alive():
-                    logger.warning(
-                        "Log queue handler thread does not stop within 1 seconds"
-                    )
+                self._process.join(timeout=1)
+            self._recovering = False
+            self.renderables.append(f"[{self.config_name}] exited. Reason: Manual stop\n")
+            log_thread = self.thd_log_queue_handler
+        if log_thread is not None:
+            log_thread.join(timeout=1)
         logger.info(f"[{self.config_name}] exited")
 
-    def _thread_log_queue_handler(self) -> None:
-        while self.alive:
+    def _thread_log_queue_handler(self, stop_requested) -> None:
+        while not stop_requested.is_set():
+            if not self.alive:
+                if not self._recover_worker(stop_requested):
+                    break
             try:
                 log = self._renderable_queue.get(timeout=1)
             except queue.Empty:
@@ -94,8 +104,91 @@ class ProcessManager:
                 self.renderables = self.renderables[self.renderables_reduce_length :]
         logger.info("End of log queue handler loop")
 
+    def _recover_worker(self, stop_requested):
+        """Supervise hard crashes independently of the task process and browser tab."""
+        with self._lifecycle_lock:
+            if (stop_requested is not self._stop_requested or stop_requested.is_set()
+                    or self._restart_attempts >= RECOVERY_ATTEMPTS or self._worker_func != 'alas'
+                    or (self._worker_event is not None and self._worker_event.is_set())
+                    or self._exit_intent is None or self._exit_intent.value != 0):
+                return False
+            if self._process is None or self._process.is_alive():
+                return False
+            # Even os._exit(0) is unexpected without the normal-completion marker.
+            exitcode = self._process.exitcode
+            self._restart_attempts += 1
+            self._recovering = True
+            try:
+                with open(os.path.join('config', self.config_name + '.json'), encoding='utf-8') as f:
+                    config = json.load(f)['Alas']
+                if not config['Error']['HandleError']:
+                    return False
+                info = config['EmulatorInfo']
+                # Keep parent-side recovery lightweight and scoped to the configured instance.
+                if (os.name != 'nt' or info['Emulator'] != 'BlueStacks5'
+                        or not info['path'] or not info['name']):
+                    return False
+                if self._restart_attempts > 1:
+                    message = f'[{self.config_name}] Waiting {RECOVERY_INTERVAL}s before next process recovery'
+                    logger.warning(message)
+                    self.renderables.append(message)
+                    if not wait_for_recovery(stop_requested, self._worker_event):
+                        return False
+                message = (f'[{self.config_name}] Task process exited unexpectedly ({exitcode}); '
+                           f'restarting emulator and task ({self._restart_attempts}/{RECOVERY_ATTEMPTS})')
+                logger.warning(message)
+                self.renderables.append(message)
+                self._process.join(timeout=1)
+                if not self._stop_crashed_emulator(info, stop_requested):
+                    return False
+                if stop_requested.is_set() or (self._worker_event is not None and self._worker_event.is_set()):
+                    return False
+                self._spawn_process(recovered=True)
+                return True
+            except Exception as e:
+                logger.exception(e)
+                self.renderables.append(f'[{self.config_name}] Parent recovery failed; stopped')
+                return False
+            finally:
+                self._recovering = False
+
+    @staticmethod
+    def _stop_crashed_emulator(info, stop_requested):
+        import psutil
+
+        expected = os.path.normcase(os.path.abspath(info['path']))
+        targets = []
+        for process in psutil.process_iter(['name']):
+            if (process.info.get('name') or '').lower() != 'hd-player.exe':
+                continue
+            try:
+                if os.path.normcase(os.path.abspath(process.exe())) != expected:
+                    continue
+                args = process.cmdline()
+                if '--instance' not in args:
+                    continue
+                index = args.index('--instance') + 1
+                if index >= len(args) or args[index] != info['name']:
+                    continue
+                targets.append(process)
+            except psutil.NoSuchProcess:
+                continue
+        for process in targets:
+            if stop_requested.is_set():
+                return False
+            try:
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+        _, remaining = psutil.wait_procs(targets, timeout=10)
+        if remaining:
+            raise RuntimeError('Configured emulator did not exit; refusing to launch another worker')
+        return not stop_requested.is_set()
+
     @property
     def alive(self) -> bool:
+        if self._recovering:
+            return True
         if self._process is not None:
             return self._process.is_alive()
         else:
@@ -105,6 +198,14 @@ class ProcessManager:
     def state(self) -> int:
         if self.alive:
             return 1
+        elif self._stop_requested.is_set():
+            return 2
+        elif self._worker_event is not None and self._worker_event.is_set():
+            return 4
+        elif self._exit_intent is not None:
+            if self._exit_intent.value == 2:
+                return 2
+            return 3
         elif len(self.renderables) == 0:
             return 2
         else:
@@ -132,7 +233,8 @@ class ProcessManager:
 
     @staticmethod
     def run_process(
-        config_name, func: str, q: queue.Queue, e: threading.Event = None
+        config_name, func: str, q: queue.Queue, e: threading.Event = None,
+        exit_intent=None, recovered=False,
     ) -> None:
         parser = argparse.ArgumentParser()
         parser.add_argument(
@@ -163,7 +265,10 @@ class ProcessManager:
 
                 if e is not None:
                     AzurLaneAutoScript.stop_event = e
-                AzurLaneAutoScript(config_name=config_name).loop()
+                runner = AzurLaneAutoScript(config_name=config_name)
+                # Parent recovery already consumed the restart for this failure episode.
+                runner._emulator_recovery_used = recovered
+                runner.loop()
             elif func in get_available_func():
                 from alas import AzurLaneAutoScript
 
@@ -178,9 +283,16 @@ class ProcessManager:
                 getattr(load_mod(get_func_mod(func)), inflection.underscore(func))(config_name)
             else:
                 logger.critical(f"No function matched: {func}")
+            if exit_intent is not None:
+                exit_intent.value = 2
             logger.info(f"[{config_name}] exited. Reason: Finish\n")
+        except (SystemExit, KeyboardInterrupt):
+            if exit_intent is not None:
+                exit_intent.value = 1
+            raise
         except Exception as e:
             logger.exception(e)
+            raise
 
     @classmethod
     def running_instances(cls) -> List["ProcessManager"]:
