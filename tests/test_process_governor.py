@@ -3,7 +3,7 @@ import sys
 import unittest
 from contextlib import nullcontext
 from types import SimpleNamespace
-from unittest.mock import Mock, mock_open, patch
+from unittest.mock import MagicMock, Mock, mock_open, patch
 
 if sys.platform == 'win32':
     import psutil
@@ -29,12 +29,17 @@ class ProcessGovernorTest(WindowsTest):
         self.process.create_time.return_value = 1234567890.5
         self.process.is_running.return_value = True
         self.job_name = 'Alas-BlueStacks-1234-1234567890'
-        self.limit = 24 * 1024 ** 3
+        self.limit = 32 * 1024 ** 3
+        self.hard_ws = (204800, 16 * 1024 ** 3, 0x6)
+        self.default_ws = (204800, 1413120, 0xa)
         self.executable = 'C:/Program Files/Process Governor/procgov.exe'
         self.config = self.mock(gov, 'open', create=True, new=mock_open(
             read_data=f"Executable: '{self.executable}'\n"))
         self.log = self.mock(gov, 'logger')
-        self.handle = self.mock(gov.win32api, 'OpenProcess').return_value
+        self.open_process = self.mock(gov.win32api, 'OpenProcess')
+        self.handle = self.open_process.return_value
+        self.read_ws = self.mock(gov, 'get_working_set', return_value=self.hard_ws)
+        self.set_ws = self.mock(gov, '_set_working_set', return_value=True)
         self.open_job = self.mock(gov.win32job, 'OpenJobObject')
         self.member = self.mock(gov.win32job, 'IsProcessInJob', return_value=True)
         self.query = self.mock(gov.win32job, 'QueryInformationJobObject')
@@ -51,7 +56,7 @@ class ProcessGovernorTest(WindowsTest):
         self.open_job.side_effect = [pywintypes.error(2, 'OpenJobObject', 'missing'), self.open_job.return_value]
         gov.ensure_memory_limit(self.process)
         self.run.assert_called_once_with(
-            [self.executable, '--job-name', self.job_name, '--maxmem', '24G', '--nowait', '--nogui', '--pid', '1234'],
+            [self.executable, '--job-name', self.job_name, '--maxmem', '32G', '--nowait', '--nogui', '--pid', '1234'],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             creationflags=subprocess.CREATE_NO_WINDOW, timeout=5, check=True,
         )
@@ -59,12 +64,15 @@ class ProcessGovernorTest(WindowsTest):
         self.query.assert_called_once()
         self.open_job.return_value.close.assert_called_once()
         self.handle.close.assert_called_once()
+        self.read_ws.assert_called_once_with(self.handle)
 
     def test_missing_local_config_leaves_player_alone(self):
         self.config.side_effect = FileNotFoundError()
         gov.ensure_memory_limit(self.process)
         self.open_job.assert_not_called()
         self.run.assert_not_called()
+        self.read_ws.assert_not_called()
+        self.set_ws.assert_not_called()
 
     def test_relative_executable_is_rejected(self):
         with patch.object(gov, 'open', mock_open(read_data='Executable: procgov.exe')):
@@ -76,6 +84,65 @@ class ProcessGovernorTest(WindowsTest):
         gov.ensure_memory_limit(self.process)
         gov.ensure_memory_limit(self.process)
         self.assertEqual(self.query.call_count, 2)
+        self.assertEqual(self.read_ws.call_count, 2)
+        self.run.assert_not_called()
+        self.set_ws.assert_not_called()
+
+    def test_upgrade_old_job_and_preserve_working_set_minimum(self):
+        quota = MagicMock()
+        quota.__int__.return_value = 577
+        self.open_process.side_effect = [self.handle, quota]
+        self.query.side_effect = [self.limits(24 * 1024 ** 3), self.limits(self.limit)]
+        self.read_ws.side_effect = [self.default_ws, self.hard_ws]
+        gov.ensure_memory_limit(self.process)
+        self.run.assert_called_once()
+        self.open_process.assert_called_with(gov.win32con.PROCESS_SET_QUOTA, False, self.process.pid)
+        self.set_ws.assert_called_once_with(577, 204800, 16 * 1024 ** 3, 0x4)
+        quota.close.assert_called_once()
+        self.assertEqual(self.read_ws.call_count, 2)
+
+    def test_repair_soft_or_wrong_working_set_without_touching_the_job(self):
+        for old in [(204800, 16 * 1024 ** 3, 0xa), (204800, 8 * 1024 ** 3, 0x6)]:
+            self.read_ws.side_effect = [old, self.hard_ws]
+            gov.ensure_memory_limit(self.process)
+        self.assertEqual(self.set_ws.call_count, 2)
+        self.run.assert_not_called()
+
+    def test_set_success_without_verified_hard_maximum_is_rejected(self):
+        for actual in [(204800, 16 * 1024 ** 3, 0xa), (204800, 8 * 1024 ** 3, 0x6)]:
+            self.read_ws.side_effect = [self.default_ws, actual]
+            with self.assertRaisesRegex(RuntimeError, 'hard working set'):
+                gov.ensure_memory_limit(self.process)
+        self.assertEqual(self.set_ws.call_count, 2)
+
+    def test_quota_denied_after_commit_limit_is_installed(self):
+        self.query.side_effect = [self.limits(0), self.limits(self.limit)]
+        self.read_ws.return_value = self.default_ws
+        self.open_process.side_effect = [self.handle, pywintypes.error(5, 'OpenProcess', 'access denied')]
+        with self.assertRaises(pywintypes.error):
+            gov.ensure_memory_limit(self.process)
+        self.run.assert_called_once()
+        self.assertEqual(self.query.call_count, 2)
+        self.set_ws.assert_not_called()
+        self.handle.close.assert_called_once()
+
+    def test_working_set_failure_is_reported_and_retried_on_reconnect(self):
+        self.read_ws.side_effect = [self.default_ws, self.default_ws, self.hard_ws]
+        self.set_ws.side_effect = [False, True]
+        with patch.object(gov.ctypes, 'get_last_error', return_value=5):
+            with self.assertRaises(OSError) as error:
+                gov.ensure_memory_limit(self.process)
+        self.assertEqual(error.exception.winerror, 5)
+        gov.ensure_memory_limit(self.process)
+        self.assertEqual(self.set_ws.call_count, 2)
+        self.run.assert_not_called()
+
+    def test_player_replaced_before_quota_change_is_not_modified(self):
+        self.read_ws.return_value = self.default_ws
+        self.process.is_running.side_effect = [True, False]
+        with self.assertRaises(ProcessLookupError):
+            gov.ensure_memory_limit(self.process)
+        self.set_ws.assert_not_called()
         self.run.assert_not_called()
 
     def test_reused_pid_uses_a_new_job_name(self):
@@ -97,6 +164,7 @@ class ProcessGovernorTest(WindowsTest):
             gov.ensure_memory_limit(self.process)
         self.run.assert_called_once()
         self.log.info.assert_not_called()
+        self.read_ws.assert_not_called()
 
     def test_inaccessible_job_is_not_treated_as_absent(self):
         self.open_job.side_effect = pywintypes.error(5, 'OpenJobObject', 'access denied')
@@ -110,6 +178,7 @@ class ProcessGovernorTest(WindowsTest):
             gov.ensure_memory_limit(self.process)
         self.run.assert_not_called()
         self.open_job.return_value.close.assert_called_once()
+        self.set_ws.assert_not_called()
 
     def test_exited_player_is_skipped(self):
         self.process.is_running.return_value = False

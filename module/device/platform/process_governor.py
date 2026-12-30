@@ -1,13 +1,15 @@
-"""Per-process Windows commit limit for the BlueStacks instance used by Alas.
+"""Per-process Windows commit and working set limits for the BlueStacks instance used by Alas.
 
 To opt in, create config/process_governor.yaml with an absolute executable path.
 For example, set `Executable: 'C:/Tools/procgov.exe'`.
 """
+import ctypes
 import os
 import subprocess
 from contextlib import closing
+from ctypes import wintypes
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Tuple
 
 import pywintypes
 import win32api
@@ -20,7 +22,19 @@ import yaml
 from module.logger import logger
 
 ENABLED = True
-MEMORY_LIMIT_GB = 24
+MEMORY_LIMIT_GB = 32
+WORKING_SET_LIMIT_GB = 16
+
+# Use SIZE_T for both bounds so limits above 4 GiB survive the Win32 call.
+QUOTA_LIMITS_HARDWS_MAX_ENABLE = 0x00000004
+_kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+_get_working_set = _kernel32.GetProcessWorkingSetSizeEx
+_get_working_set.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_size_t),
+                             ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(wintypes.DWORD)]
+_get_working_set.restype = wintypes.BOOL
+_set_working_set = _kernel32.SetProcessWorkingSetSizeEx
+_set_working_set.argtypes = [wintypes.HANDLE, ctypes.c_size_t, ctypes.c_size_t, wintypes.DWORD]
+_set_working_set.restype = wintypes.BOOL
 
 
 def get_executable() -> Optional[str]:
@@ -66,6 +80,38 @@ def apply_memory_limit(pid: int, job_name: str, executable: str):
     )
 
 
+def get_working_set(handle) -> Tuple[int, int, int]:
+    """Return the minimum and maximum in bytes, and the hard-limit flags."""
+    minimum = ctypes.c_size_t()
+    maximum = ctypes.c_size_t()
+    flags = wintypes.DWORD()
+    if not _get_working_set(int(handle), ctypes.byref(minimum), ctypes.byref(maximum), ctypes.byref(flags)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return minimum.value, maximum.value, flags.value
+
+
+def ensure_working_set_limit(process, handle):
+    """Set the hard maximum directly on the player, preserving its minimum."""
+    expected = WORKING_SET_LIMIT_GB * 1024 ** 3
+    minimum, maximum, flags = get_working_set(handle)
+    if maximum == expected and flags & QUOTA_LIMITS_HARDWS_MAX_ENABLE:
+        logger.info(f'Verified existing {WORKING_SET_LIMIT_GB} GiB hard working set limit for PID {process.pid}')
+        return
+
+    # Request quota rights only for the change. A denial must leave the commit limit in place.
+    with closing(win32api.OpenProcess(win32con.PROCESS_SET_QUOTA, False, process.pid)) as quota:
+        if not process.is_running():
+            raise ProcessLookupError(f'BlueStacks PID {process.pid} exited or was reused')
+        if not _set_working_set(int(quota), minimum, expected, QUOTA_LIMITS_HARDWS_MAX_ENABLE):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    _, maximum, flags = get_working_set(handle)
+    if maximum != expected or not flags & QUOTA_LIMITS_HARDWS_MAX_ENABLE:
+        raise RuntimeError(f'PID {process.pid} expected hard working set limit {expected} bytes, '
+                           f'got {maximum} bytes with flags {flags:#x}')
+    logger.info(f'Applied and verified {WORKING_SET_LIMIT_GB} GiB hard working set limit for PID {process.pid}')
+
+
 def ensure_memory_limit(process):
     """Reuse a verified job across Alas workers, but never across player restarts."""
     executable = get_executable()
@@ -84,15 +130,16 @@ def ensure_memory_limit(process):
             with closing(win32api.OpenProcess(win32con.PROCESS_QUERY_INFORMATION, False, pid)) as handle:
                 if not process.is_running():
                     raise ProcessLookupError(f'BlueStacks PID {pid} exited or was reused')
-                current = get_memory_limit(handle, job_name)
-                if current == expected:
-                    logger.info(f'Process Governor verified existing {MEMORY_LIMIT_GB} GiB limit for {job_name}')
-                    return
+                action = 'verified existing'
+                if get_memory_limit(handle, job_name) != expected:
+                    apply_memory_limit(pid, job_name, executable)
+                    actual = get_memory_limit(handle, job_name)
+                    if actual != expected:
+                        raise RuntimeError(f'{job_name} expected {expected} bytes, got {actual}')
+                    action = 'applied and verified'
+                logger.info(f'Process Governor {action} {MEMORY_LIMIT_GB} GiB commit limit for {job_name}')
 
-                apply_memory_limit(pid, job_name, executable)
-                actual = get_memory_limit(handle, job_name)
-                if actual != expected:
-                    raise RuntimeError(f'{job_name} expected {expected} bytes, got {actual}')
-                logger.info(f'Process Governor applied and verified {MEMORY_LIMIT_GB} GiB limit for {job_name}')
+                # Recheck independently because the player can change this after startup.
+                ensure_working_set_limit(process, handle)
         finally:
             win32event.ReleaseMutex(mutex)
