@@ -193,7 +193,6 @@ class AzurLaneAutoScript:
                 # detect_device may have selected emulator-5554; use the stable endpoint
                 # after restarting the emulator or the shared ADB server.
                 device.serial = instance.serial
-                del_cached_property(device, 'adb')
                 if restart_required or device.emulator_is_running() is False:
                     # Preserve this flag on timeout/exception so the next round
                     # retries startup rather than connecting to an absent player.

@@ -7,9 +7,11 @@ import psutil
 
 from alas import AzurLaneAutoScript
 from module.config.config import TaskEnd
+from module.device.connection import AdbDeviceWithStatus, Connection
 from module.device.platform.platform_windows import PlatformWindows
 from module.device.platform.emulator_windows import EmulatorInstance
 from module.exception import GameNotRunningError, RequestHumanTakeover, ScriptError
+from module.map.map_grids import SelectedGrids
 
 
 class EmulatorRecoveryTest(unittest.TestCase):
@@ -181,6 +183,86 @@ class EmulatorRecoveryTest(unittest.TestCase):
         self.assertFalse(PlatformWindows.emulator_start(platform, max_attempts=1))
         self.assertEqual(platform._emulator_function_wrapper.call_count, 2)
         platform.emulator_start_watch.assert_called_once_with()
+
+
+class ConnectionCacheTest(unittest.TestCase):
+    def setUp(self):
+        # Exercise the real cached properties without connecting to a running emulator.
+        self.device = object.__new__(Connection)
+        self.device.serial = '127.0.0.1:5555'
+        self.device.config = SimpleNamespace(
+            DEVICE_OVER_HTTP=False, Emulator_AdbRestart=False, Emulator_Serial=self.device.serial)
+        self.device.adb_client = Mock()
+        self.device.adb_client.disconnect.return_value = ''
+        connect = patch('module.device.connection_attr.u2.connect_usb',
+                        side_effect=lambda serial: Mock(serial=serial))
+        self.connect_usb = connect.start()
+        self.addCleanup(connect.stop)
+
+    def test_release_drops_both_devices_without_reconnecting(self):
+        adb, u2 = self.device.adb, self.device.u2
+        self.device.release_resource()
+        self.device.release_resource()
+        self.assertNotIn('adb', vars(self.device))
+        self.assertNotIn('u2', vars(self.device))
+        self.connect_usb.assert_called_once_with(self.device.serial)
+        self.assertIsNot(self.device.adb, adb)
+        self.assertIsNot(self.device.u2, u2)
+
+    def test_reconnect_rebinds_both_devices_to_detected_serial(self):
+        device = self.device
+        device.serial = 'emulator-5554'
+        self.assertEqual(device.adb.serial, 'emulator-5554')
+        self.assertEqual(device.u2.serial, 'emulator-5554')
+        online = AdbDeviceWithStatus(device.adb_client, '127.0.0.1:5555', 'device')
+        device.list_device = Mock(return_value=SelectedGrids([online]))
+        device.adb_connect = Mock()
+        device.adb_reconnect()
+        self.assertEqual(device.serial, online.serial)
+        self.assertEqual(device.adb.serial, online.serial)
+        self.assertEqual(device.u2.serial, online.serial)
+
+    @patch('module.device.connection_attr.AdbClient')
+    def test_adb_restart_rebuilds_devices_even_with_same_serial(self, client):
+        device = self.device
+        old_adb, old_u2 = device.adb, device.u2
+        device.adb_restart()
+        self.assertIs(device.adb_client, client.return_value)
+        self.assertIsNot(device.adb, old_adb)
+        new_u2 = device.u2
+        self.assertIsNot(new_u2, old_u2)
+        self.assertIs(device.u2, new_u2)
+        self.assertEqual(self.connect_usb.call_count, 2)
+
+    @patch('alas.wait_for_recovery', return_value=True)
+    def test_login_retry_discards_failed_session_without_restarting_player(self, wait):
+        device = self.device
+        device.emulator_instance = SimpleNamespace(serial=device.serial)
+        device.emulator_start = Mock(return_value=True)
+        device.emulator_is_running = Mock(return_value=True)
+        device.adb_start_server = Mock()
+        device.adb_reconnect = Mock()
+        device.stuck_record_clear = Mock()
+        device.click_record_clear = Mock()
+        device.serial = 'emulator-5554'
+        old_u2 = device.u2
+        sessions = []
+
+        def login():
+            sessions.append(device.u2)
+            if len(sessions) == 1:
+                raise RequestHumanTakeover()
+
+        runner = AzurLaneAutoScript()
+        runner.config = SimpleNamespace(Error_HandleError=True)
+        runner.device = device
+        runner.start = login
+        self.assertTrue(runner._recover_emulator())
+        self.assertIsNot(sessions[0], old_u2)
+        self.assertIsNot(sessions[1], sessions[0])
+        self.assertEqual([s.serial for s in sessions], ['127.0.0.1:5555'] * 2)
+        wait.assert_called_once_with(None)
+        device.emulator_start.assert_called_once_with(max_attempts=1)
 
 
 class BlueStacksProcessTest(unittest.TestCase):

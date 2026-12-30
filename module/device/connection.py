@@ -882,6 +882,9 @@ class Connection(ConnectionAttr):
         return True
 
     def release_resource(self):
+        # Both clients retain the old device session, even if its serial is reused.
+        del_cached_property(self, 'adb')
+        del_cached_property(self, 'u2')
         del_cached_property(self, 'hermit_session')
         del_cached_property(self, 'droidcast_session')
         del_cached_property(self, '_minitouch_builder')
