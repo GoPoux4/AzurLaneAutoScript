@@ -1,6 +1,7 @@
 from module.config.utils import get_os_reset_remain
 from module.exception import RequestHumanTakeover
 from module.logger import logger
+from module.os.adaptability import require_adaptability
 from module.os.map import OSMap
 
 
@@ -42,6 +43,7 @@ class OpsiAbyssal(OSMap):
         self.fleet_repair(revert=False)
 
     def os_abyssal(self):
+        require_adaptability(self)
         while True:
             self.clear_abyssal()
             self.config.check_task_switch()

@@ -718,6 +718,8 @@ OpsiFleet:
     value: 1
     option: [ 1, 2, 3, 4 ]
   Submarine: false
+OpsiAdaptability:
+  CheckAdaptability: false
 OpsiExplore:
   SpecialRadar: false
   ForceRun: false

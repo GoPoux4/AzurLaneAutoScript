@@ -1,5 +1,6 @@
 from module.config.utils import get_nearest_weekday_date
 from module.logger import logger
+from module.os.adaptability import require_adaptability
 from module.os.map import OSMap
 from module.os_handler.assets import EXCHANGE_CHECK, EXCHANGE_ENTER
 from module.shop.shop_voucher import VoucherShop
@@ -30,6 +31,7 @@ class OpsiArchive(OSMap):
             self.config.task_delay(server_update=True)
             self.config.task_stop()
 
+        require_adaptability(self)
         shop = VoucherShop(self.config, self.device)
         while True:
             # In case logger bought manually,

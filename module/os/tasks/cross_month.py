@@ -4,6 +4,7 @@ from module.config.utils import get_os_next_reset
 from module.exception import ScriptError
 from module.logger import logger
 from module.map.map_grids import SelectedGrids
+from module.os.adaptability import adaptability_ready
 from module.os.map import OSMap
 
 
@@ -69,7 +70,10 @@ class OpsiCrossMonth(OSMap):
             if empty_trial >= 5:
                 logger.warning('No Opsi dailies found within 5 min, stop waiting')
                 break
-            count += self.os_finish_daily_mission()
+            completed = self.os_finish_daily_mission()
+            count += completed
+            if self._archive_deferred and not completed:
+                break
             if not count:
                 logger.warning('Did not receive any OpSi dailies, '
                                'probably game dailies are not refreshed, wait 1 minute')
@@ -93,19 +97,17 @@ class OpsiCrossMonth(OSMap):
             OpsiFleetFilter_Filter=self.config.cross_get('OpsiAbyssal.OpsiFleetFilter.Filter'),
             OpsiAbyssal_ForceRun=True,
         )
-        while True:
-            if self.storage_get_next_item('ABYSSAL', use_logger=True):
+        if adaptability_ready(self, 'OpsiAbyssal'):
+            while self.storage_get_next_item('ABYSSAL', use_logger=True):
                 self.zone_init()
                 result = self.run_abyssal()
                 if not result:
                     self.map_exit()
                 self.fleet_repair(revert=False)
-            else:
-                break
 
         logger.hr('OS clear obscure', level=1)
-        while True:
-            if self.storage_get_next_item('OBSCURE', use_logger=True):
+        if adaptability_ready(self, 'OpsiObscure'):
+            while self.storage_get_next_item('OBSCURE', use_logger=True):
                 self.zone_init()
                 self.fleet_set(self.config.OpsiFleet_Fleet)
                 self.os_order_execute(
@@ -114,8 +116,6 @@ class OpsiCrossMonth(OSMap):
                 self.run_auto_search(rescan='current')
                 self.map_exit()
                 self.handle_after_auto_search()
-            else:
-                break
 
         logger.hr(f'OS meowfficer farming, hazard_level=3', level=1)
         self.config.override(

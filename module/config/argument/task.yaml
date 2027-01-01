@@ -301,17 +301,21 @@ Opsi:
     OpsiObscure:
       - Scheduler
       - OpsiObscure
+      - OpsiAdaptability
       - OpsiFleet
     OpsiAbyssal:
       - Scheduler
       - OpsiAbyssal
+      - OpsiAdaptability
       - OpsiFleetFilter
     OpsiArchive:
       - Scheduler
+      - OpsiAdaptability
       - OpsiFleet
     OpsiStronghold:
       - Scheduler
       - OpsiStronghold
+      - OpsiAdaptability
       - OpsiFleetFilter
     OpsiMonthBoss:
       - Scheduler

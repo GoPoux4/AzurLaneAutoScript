@@ -2522,6 +2522,16 @@
       "help": "If enabled, interval increases from 30 to 60 minutes instead"
     }
   },
+  "OpsiAdaptability": {
+    "_info": {
+      "name": "Adaptability",
+      "help": ""
+    },
+    "CheckAdaptability": {
+      "name": "Only run this task with adaptability of at least 203/203/156",
+      "help": "Requires at least 203 offense, 203 survivability and 156 recovery. Retry in 2 hours if any value is too low or cannot be read. Force Run also respects these limits."
+    }
+  },
   "OpsiExplore": {
     "_info": {
       "name": "OpSi Explore Settings",

@@ -1,6 +1,7 @@
 import numpy as np
 
 from module.logger import logger
+from module.os.adaptability import RETRY_MINUTES
 from module.os.map import OSMap
 
 
@@ -36,10 +37,16 @@ class OpsiDaily(OSMap):
         """
         logger.hr('OS finish daily mission', level=1)
         count = 0
+        self._archive_deferred = False
         while True:
-            result = self.os_get_next_mission()
+            result = self.os_get_next_mission(skip_archive=self._archive_deferred)
             if not result:
                 break
+            if result == 'archive_deferred':
+                if self._archive_deferred:
+                    break  # Never keep selecting a blocked archive.
+                self._archive_deferred = True
+                continue
 
             if result != 'pinned_at_archive_zone':
                 # The name of archive zone is "archive zone", which is not an existing zone.
@@ -75,11 +82,15 @@ class OpsiDaily(OSMap):
             # need to confirm that the animation has ended,
             # or it will click on MAP_GOTO_GLOBE
             self.zone_init()
-            self.os_finish_daily_mission()
+            completed = self.os_finish_daily_mission()
             if self.is_in_opsi_explore():
                 self.os_port_mission()
                 break
             if success:
                 break
+            if self._archive_deferred and not completed:
+                # The mission list is full and retrying immediately cannot free a slot.
+                self.config.task_delay(minute=RETRY_MINUTES)
+                return
 
         self.config.task_delay(server_update=True)

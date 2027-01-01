@@ -8951,6 +8951,12 @@
         "value": false
       }
     },
+    "OpsiAdaptability": {
+      "CheckAdaptability": {
+        "type": "checkbox",
+        "value": false
+      }
+    },
     "OpsiFleet": {
       "Fleet": {
         "type": "select",
@@ -9018,6 +9024,12 @@
         "value": false
       }
     },
+    "OpsiAdaptability": {
+      "CheckAdaptability": {
+        "type": "checkbox",
+        "value": false
+      }
+    },
     "OpsiFleetFilter": {
       "Filter": {
         "type": "textarea",
@@ -9067,6 +9079,12 @@
         "type": "input",
         "value": "00:00",
         "display": "hide"
+      }
+    },
+    "OpsiAdaptability": {
+      "CheckAdaptability": {
+        "type": "checkbox",
+        "value": false
       }
     },
     "OpsiFleet": {
@@ -9132,6 +9150,12 @@
     },
     "OpsiStronghold": {
       "ForceRun": {
+        "type": "checkbox",
+        "value": false
+      }
+    },
+    "OpsiAdaptability": {
+      "CheckAdaptability": {
         "type": "checkbox",
         "value": false
       }

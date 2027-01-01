@@ -409,6 +409,9 @@ class GeneratedConfig:
     OpsiFleet_Fleet = 1  # 1, 2, 3, 4
     OpsiFleet_Submarine = False
 
+    # Group `OpsiAdaptability`
+    OpsiAdaptability_CheckAdaptability = False
+
     # Group `OpsiExplore`
     OpsiExplore_SpecialRadar = False
     OpsiExplore_ForceRun = False

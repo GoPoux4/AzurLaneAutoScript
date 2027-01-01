@@ -5,6 +5,7 @@ from module.base.utils import *
 from module.config.utils import DEFAULT_TIME, get_os_next_reset
 from module.logger import logger
 from module.map_detection.utils import fit_points
+from module.os.adaptability import adaptability_ready
 from module.os.assets import GLOBE_GOTO_MAP
 from module.os.globe_detection import GLOBE_MAP_SHAPE
 from module.os.globe_operation import GlobeOperation
@@ -109,23 +110,28 @@ class MissionHandler(GlobeOperation, ZoneManager):
             if self.appear_then_click(MISSION_QUIT, offset=(20, 20), interval=3):
                 continue
 
-    def os_get_next_mission(self):
+    def os_get_next_mission(self, skip_archive=False):
         """
         Another method to get os mission. The old one is outdated.
         After clicking MISSION_CHECKOUT, AL switch to target zone directly instead of showing a meaningless map.
         If already at target zone, show info bar and close mission list.
 
+        Args:
+            skip_archive: Look below a previously pinned archive in the mission list.
+
         Returns:
-            str: pinned_at_mission_zone, already_at_mission_zone, pinned_at_archive_zone,
+            str: pinned_at_mission_zone, already_at_mission_zone, pinned_at_archive_zone, archive_deferred,
                 or False if no more mission.
         """
         self.os_mission_enter()
 
-        checkout_offset = (20, 20)
+        # Rows are spaced about 125 px apart, including the boss and a deferred archive.
+        row = int(skip_archive)
         if self.appear(MISSION_MONTHLY_BOSS, offset=(20, 20)):
             # If monthly BOSS hasn't been killed, there is always a task.
-            logger.info('Monthly BOSS mission found, checking missions bellow it')
-            checkout_offset = (-20, 100, 20, 150)
+            logger.info('Monthly BOSS mission found, checking missions below it')
+            row += 1
+        checkout_offset = (-20, 125 * row - 25, 20, 125 * row + 25) if row else (20, 20)
 
         if not self.match_template_color(MISSION_CHECKOUT, offset=checkout_offset):
             # If not having enough items to claim a mission,
@@ -146,6 +152,11 @@ class MissionHandler(GlobeOperation, ZoneManager):
             if self.is_zone_pinned():
                 if self.get_zone_pinned_name() == 'ARCHIVE':
                     logger.info('Pinned at archive zone')
+                    # OpsiArchive already checked before opening the shop or mission list.
+                    if self.config.task.command != 'OpsiArchive' and not adaptability_ready(
+                            self, 'OpsiArchive', on_globe=True):
+                        self.os_globe_goto_map()
+                        return 'archive_deferred'
                     self.globe_enter(zone=self.name_to_zone(72))
                     return 'pinned_at_archive_zone'
                 else:

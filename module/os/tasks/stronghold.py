@@ -1,4 +1,5 @@
 from module.logger import logger
+from module.os.adaptability import require_adaptability
 from module.os.fleet import BossFleet
 from module.os.map import OSMap
 
@@ -35,6 +36,7 @@ class OpsiStronghold(OSMap):
         self.handle_fleet_resolve(revert=False)
 
     def os_stronghold(self):
+        require_adaptability(self)
         while True:
             self.clear_stronghold()
             self.config.check_task_switch()

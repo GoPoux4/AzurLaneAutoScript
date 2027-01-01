@@ -1798,6 +1798,9 @@
     "OpsiObscure": {
       "ForceRun": false
     },
+    "OpsiAdaptability": {
+      "CheckAdaptability": false
+    },
     "OpsiFleet": {
       "Fleet": 1,
       "Submarine": false
@@ -1818,6 +1821,9 @@
     "OpsiAbyssal": {
       "ForceRun": false
     },
+    "OpsiAdaptability": {
+      "CheckAdaptability": false
+    },
     "OpsiFleetFilter": {
       "Filter": "Fleet-4 > CallSubmarine > Fleet-2 > Fleet-3 > Fleet-1"
     },
@@ -1833,6 +1839,9 @@
       "SuccessInterval": 60,
       "FailureInterval": 60,
       "ServerUpdate": "00:00"
+    },
+    "OpsiAdaptability": {
+      "CheckAdaptability": false
     },
     "OpsiFleet": {
       "Fleet": 1,
@@ -1853,6 +1862,9 @@
     },
     "OpsiStronghold": {
       "ForceRun": false
+    },
+    "OpsiAdaptability": {
+      "CheckAdaptability": false
     },
     "OpsiFleetFilter": {
       "Filter": "Fleet-4 > CallSubmarine > Fleet-2 > Fleet-3 > Fleet-1"

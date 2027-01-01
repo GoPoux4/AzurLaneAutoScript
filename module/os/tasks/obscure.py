@@ -1,5 +1,6 @@
 from module.config.utils import get_os_reset_remain
 from module.logger import logger
+from module.os.adaptability import require_adaptability
 from module.os.map import OSMap
 
 
@@ -40,6 +41,7 @@ class OpsiObscure(OSMap):
         self.handle_after_auto_search()
 
     def os_obscure(self):
+        require_adaptability(self)
         while True:
             self.clear_obscure()
             if self.config.OpsiObscure_ForceRun:
